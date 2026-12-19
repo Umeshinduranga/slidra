@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/umeshinduranga/slidra/internal/algo"
+	"github.com/umeshinduranga/slidra/internal/limiter"
 )
 
 const (
@@ -17,12 +17,12 @@ const (
 
 // Server exposes Slidra's HTTP endpoints.
 type Server struct {
-	limiter *algo.FixedWindow
+	limiter limiter.Limiter
 }
 
 // NewServer creates a new HTTP Server backed by the given limiter.
-func NewServer(limiter *algo.FixedWindow) *Server {
-	return &Server{limiter: limiter}
+func NewServer(l limiter.Limiter) *Server {
+	return &Server{limiter: l}
 }
 
 // Handler returns the HTTP router for Slidra.

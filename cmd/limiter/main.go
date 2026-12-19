@@ -10,6 +10,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/umeshinduranga/slidra/internal/algo"
 	"github.com/umeshinduranga/slidra/internal/api"
+	"github.com/umeshinduranga/slidra/internal/store"
 )
 
 func main() {
@@ -19,17 +20,18 @@ func main() {
 	rdb := redis.NewClient(&redis.Options{
 		Addr: redisAddr,
 	})
-	defer rdb.Close()
+	redisStore := store.NewRedisStore(rdb)
+	defer redisStore.Close()
 
 	pingCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := rdb.Ping(pingCtx).Err(); err != nil {
+	if err := redisStore.Ping(pingCtx); err != nil {
 		slog.Error("failed to connect to Redis", "addr", redisAddr, "error", err)
 		os.Exit(1)
 	}
 
-	limiter := algo.NewFixedWindow(rdb)
-	server := api.NewServer(limiter)
+	fixedLimiter := algo.NewFixedWindow(redisStore)
+	server := api.NewServer(fixedLimiter)
 
 	httpServer := &http.Server{
 		Addr:              listenAddr,

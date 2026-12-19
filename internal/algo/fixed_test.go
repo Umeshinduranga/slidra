@@ -5,20 +5,11 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/redis/go-redis/v9"
 )
 
 func TestFixedWindowBoundaryBurst(t *testing.T) {
 	ctx := context.Background()
-
-	rdb := redis.NewClient(&redis.Options{
-		Addr: "localhost:6379",
-	})
-	if err := rdb.Ping(ctx).Err(); err != nil {
-		rdb.Close()
-		t.Fatalf("connect to Redis at localhost:6379 (is slidra-redis running?): %v", err)
-	}
+	rdb, s := sharedTestStore(t)
 
 	window := time.Minute
 	windowMs := window.Milliseconds()
@@ -32,18 +23,17 @@ func TestFixedWindowBoundaryBurst(t *testing.T) {
 	k2 := fmt.Sprintf("ratelimit:{%s}:fixed:%d", key, (t2.UnixMilli()/windowMs)*windowMs)
 	t.Cleanup(func() {
 		_ = rdb.Del(context.Background(), k1, k2).Err()
-		_ = rdb.Close()
 	})
 
-	limiter := NewFixedWindow(rdb)
+	l := NewFixedWindow(s)
 	current := t1
-	limiter.now = func(ctx context.Context) (time.Time, error) {
+	l.now = func(ctx context.Context) (time.Time, error) {
 		return current, nil
 	}
 
 	allowedBefore := 0
 	for i := 0; i < 100; i++ {
-		res, err := limiter.Check(ctx, key, limit, window)
+		res, err := l.Check(ctx, key, limit, window)
 		if err != nil {
 			t.Fatalf("request %d at %s failed: %v", i+1, t1.Format(time.TimeOnly), err)
 		}
@@ -56,7 +46,7 @@ func TestFixedWindowBoundaryBurst(t *testing.T) {
 	current = t2
 	allowedAfter := 0
 	for i := 0; i < 100; i++ {
-		res, err := limiter.Check(ctx, key, limit, window)
+		res, err := l.Check(ctx, key, limit, window)
 		if err != nil {
 			t.Fatalf("request %d at %s failed: %v", i+1, t2.Format(time.TimeOnly), err)
 		}

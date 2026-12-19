@@ -5,51 +5,44 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/redis/go-redis/v9"
+	"github.com/umeshinduranga/slidra/internal/limiter"
+	"github.com/umeshinduranga/slidra/internal/store"
 )
 
-// Result holds the response returned for every rate-limit check.
-type Result struct {
-	Allowed      bool  `json:"allowed"`
-	Limit        int64 `json:"limit"`
-	Remaining    int64 `json:"remaining"`
-	ResetAfterMs int64 `json:"reset_after_ms"`
-	RetryAfterMs int64 `json:"retry_after_ms"`
-}
+// Compile-time check that FixedWindow implements limiter.Limiter.
+var _ limiter.Limiter = (*FixedWindow)(nil)
 
-// FixedWindow implements a fixed-window counter backed by Redis.
+// FixedWindow implements a fixed-window counter backed by Store.
 // Built first to demonstrate Bug A (the boundary burst).
 type FixedWindow struct {
-	rdb *redis.Client
-	now func(ctx context.Context) (time.Time, error)
+	store store.Store
+	now   func(ctx context.Context) (time.Time, error)
 }
 
-// NewFixedWindow creates a FixedWindow limiter that uses Redis TIME as its clock.
-func NewFixedWindow(rdb *redis.Client) *FixedWindow {
+// NewFixedWindow creates a FixedWindow limiter that uses the store's clock.
+func NewFixedWindow(s store.Store) *FixedWindow {
 	return &FixedWindow{
-		rdb: rdb,
-		now: func(ctx context.Context) (time.Time, error) {
-			return rdb.Time(ctx).Result()
-		},
+		store: s,
+		now:   s.Time,
 	}
 }
 
 // Check evaluates one request for key against limit per window.
-func (f *FixedWindow) Check(ctx context.Context, key string, limit int64, window time.Duration) (Result, error) {
+func (f *FixedWindow) Check(ctx context.Context, key string, limit int64, window time.Duration) (limiter.Result, error) {
 	if key == "" {
-		return Result{}, fmt.Errorf("key must not be empty")
+		return limiter.Result{}, fmt.Errorf("key must not be empty")
 	}
 	if limit <= 0 {
-		return Result{}, fmt.Errorf("limit must be positive")
+		return limiter.Result{}, fmt.Errorf("limit must be positive")
 	}
 	windowMs := window.Milliseconds()
 	if windowMs <= 0 {
-		return Result{}, fmt.Errorf("window must be at least 1ms")
+		return limiter.Result{}, fmt.Errorf("window must be at least 1ms")
 	}
 
 	now, err := f.now(ctx)
 	if err != nil {
-		return Result{}, fmt.Errorf("get time: %w", err)
+		return limiter.Result{}, fmt.Errorf("get time: %w", err)
 	}
 
 	nowMs := now.UnixMilli()
@@ -59,15 +52,11 @@ func (f *FixedWindow) Check(ctx context.Context, key string, limit int64, window
 	// Hash tag {key} keeps all windows for one user on the same Redis shard.
 	redisKey := fmt.Sprintf("ratelimit:{%s}:fixed:%d", key, windowStartMs)
 
-	// INCR + EXPIRE NX inside a transaction runs atomically on Redis.
-	pipe := f.rdb.TxPipeline()
-	incr := pipe.Incr(ctx, redisKey)
-	pipe.ExpireNX(ctx, redisKey, window+time.Second)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return Result{}, fmt.Errorf("redis fixed window exec: %w", err)
+	count, err := f.store.IncrWithTTL(ctx, redisKey, window+time.Second)
+	if err != nil {
+		return limiter.Result{}, fmt.Errorf("fixed window check: %w", err)
 	}
 
-	count := incr.Val()
 	allowed := count <= limit
 	remaining := limit - count
 	retryAfterMs := int64(0)
@@ -76,7 +65,7 @@ func (f *FixedWindow) Check(ctx context.Context, key string, limit int64, window
 		retryAfterMs = resetAfterMs
 	}
 
-	return Result{
+	return limiter.Result{
 		Allowed:      allowed,
 		Limit:        limit,
 		Remaining:    remaining,
