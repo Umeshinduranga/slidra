@@ -20,6 +20,10 @@ services:
     environment:
       REDIS_ADDR: redis:6379
       LISTEN_ADDR: ":8080"
+      RULES_PATH: /app/rules.example.yaml
+      LOG_LEVEL: info
+    volumes:
+      - ../rules.example.yaml:/app/rules.example.yaml:ro
     depends_on:
       redis:
         condition: service_healthy
