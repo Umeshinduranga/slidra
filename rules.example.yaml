@@ -1,0 +1,50 @@
+default_rule: api-default
+
+# Short timeout per Redis check (5ms to 20ms recommended).
+# Bump slightly only if local Docker Desktop networking spikes during dev.
+redis_timeout: 20ms
+
+rules:
+  api-default:
+    limit: 100
+    window: 1m
+    algorithm: sliding_counter
+    fail_mode: open
+
+  plan-free:
+    limit: 100
+    window: 1m
+    algorithm: sliding_counter
+    fail_mode: open
+
+  plan-pro:
+    limit: 1000
+    window: 1m
+    algorithm: sliding_counter
+    fail_mode: open
+
+  auth-login:
+    limit: 5
+    window: 15m
+    algorithm: sliding_log
+    fail_mode: closed
+
+  ai-gateway:
+    limit: 20
+    window: 1m
+    algorithm: token_bucket
+    fail_mode: open
+
+  checkout:
+    limit: 1
+    window: 10s
+    algorithm: sliding_log
+    fail_mode: closed
+
+# Optional exact per-key overrides (apply when rule is omitted or api-default).
+overrides:
+  "user:vip-1":
+    limit: 1000
+    window: 1m
+    algorithm: sliding_counter
+    fail_mode: open
