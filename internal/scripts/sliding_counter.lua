@@ -66,6 +66,10 @@ if prev > 0 and curr + 1 <= limit then
         wait_ms = reset_after_ms
     end
     retry_after_ms = wait_ms
+elseif curr >= limit then
+    -- At the next boundary, curr becomes prev and still fills the limit,
+    -- so wait until enough of it slides out of the trailing window.
+    retry_after_ms = reset_after_ms + math.ceil((window_ms * (curr - limit + 1)) / curr)
 end
 
 return { 0, limit, 0, reset_after_ms, retry_after_ms }
