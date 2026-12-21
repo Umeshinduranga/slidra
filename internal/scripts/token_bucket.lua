@@ -41,7 +41,7 @@ if tokens + 1e-9 >= 1 then
         tokens = 0
     end
 
-    redis.call('HSET', key, 'tokens', tokens, 'ts', now_ms)
+    redis.call('HSET', key, 'tokens', tokens, 'ts', math.max(now_ms, last_ms))
     redis.call('PEXPIRE', key, window_ms)
 
     local remaining = math.floor(tokens + 1e-9)

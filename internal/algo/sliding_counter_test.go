@@ -229,3 +229,53 @@ func TestSlidingCounterParallelRace(t *testing.T) {
 			limit, totalRequests-limit, allowed.Load(), denied.Load())
 	}
 }
+
+func TestSlidingCounterRetryAfterWhenCurrentWindowFull(t *testing.T) {
+	ctx := context.Background()
+	rdb, s := sharedTestStore(t)
+
+	window := time.Minute
+	limit := int64(10)
+	key := fmt.Sprintf("counter-retry-%d", time.Now().UnixNano())
+	redisKey := fmt.Sprintf("ratelimit:{%s}:sliding_counter", key)
+	t.Cleanup(func() {
+		_ = rdb.Del(context.Background(), redisKey).Err()
+	})
+
+	t0 := time.Date(2026, 12, 20, 10, 0, 10, 0, time.UTC) // elapsed=10s, reset_after_ms=50000
+	l := NewSlidingCounter(s)
+	currentMs := t0.UnixMilli()
+	l.nowMs = func() int64 { return currentMs }
+
+	for i := 0; i < 10; i++ {
+		res, err := l.Check(ctx, key, limit, window)
+		if err != nil || !res.Allowed {
+			t.Fatalf("request %d failed: allowed=%v err=%v", i+1, res.Allowed, err)
+		}
+	}
+
+	// 11th request must tell client to wait 56s (50s reset + 6s into next window), not 50s.
+	denied, err := l.Check(ctx, key, limit, window)
+	if err != nil {
+		t.Fatalf("11th request failed: %v", err)
+	}
+	if denied.Allowed || denied.ResetAfterMs != 50_000 || denied.RetryAfterMs != 56_000 {
+		t.Fatalf("expected denied reset_after_ms=50000 retry_after_ms=56000, got allowed=%v reset=%d retry=%d",
+			denied.Allowed, denied.ResetAfterMs, denied.RetryAfterMs)
+	}
+
+	// 1ms before retry_after_ms: still denied.
+	currentMs = t0.Add(time.Duration(denied.RetryAfterMs-1) * time.Millisecond).UnixMilli()
+	res, err := l.Check(ctx, key, limit, window)
+	if err != nil || res.Allowed || res.RetryAfterMs != 1 {
+		t.Fatalf("expected denied retry_after_ms=1 just before retry time, got allowed=%v retry=%d err=%v",
+			res.Allowed, res.RetryAfterMs, err)
+	}
+
+	// Right at retry_after_ms: allowed.
+	currentMs = t0.Add(time.Duration(denied.RetryAfterMs) * time.Millisecond).UnixMilli()
+	res, err = l.Check(ctx, key, limit, window)
+	if err != nil || !res.Allowed {
+		t.Fatalf("expected allowed at retry_after_ms, got allowed=%v err=%v", res.Allowed, err)
+	}
+}
