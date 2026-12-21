@@ -172,3 +172,53 @@ func TestTokenBucketParallelRace(t *testing.T) {
 			limit, totalRequests-limit, allowed.Load(), denied.Load())
 	}
 }
+
+func TestTokenBucketBackwardClockDoesNotDoubleCredit(t *testing.T) {
+	ctx := context.Background()
+	rdb, s := sharedTestStore(t)
+
+	window := time.Minute
+	limit := int64(100) // 1 token every 600ms
+	key := fmt.Sprintf("bucket-clock-%d", time.Now().UnixNano())
+	redisKey := fmt.Sprintf("ratelimit:{%s}:token_bucket", key)
+	t.Cleanup(func() {
+		_ = rdb.Del(context.Background(), redisKey).Err()
+	})
+
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	tForward := t0.Add(3 * time.Second)     // +5 tokens
+	tBack := t0.Add(600 * time.Millisecond) // clock jumps backwards
+
+	l := NewTokenBucket(s)
+	currentMs := t0.UnixMilli()
+	l.nowMs = func() int64 { return currentMs }
+
+	// Drain bucket at t0.
+	for i := 0; i < 100; i++ {
+		if _, err := l.Check(ctx, key, limit, window); err != nil {
+			t.Fatalf("drain request %d failed: %v", i+1, err)
+		}
+	}
+
+	// Move to t0+3s (5 tokens refilled), spend 1 -> 4 left, ts=tForward.
+	currentMs = tForward.UnixMilli()
+	res, err := l.Check(ctx, key, limit, window)
+	if err != nil || !res.Allowed || res.Remaining != 4 {
+		t.Fatalf("forward check failed: allowed=%v remaining=%d err=%v", res.Allowed, res.Remaining, err)
+	}
+
+	// Clock steps backwards: 0 refill, spend 1 -> 3 left, ts must stay at tForward.
+	currentMs = tBack.UnixMilli()
+	res, err = l.Check(ctx, key, limit, window)
+	if err != nil || !res.Allowed || res.Remaining != 3 {
+		t.Fatalf("backward check failed: allowed=%v remaining=%d err=%v", res.Allowed, res.Remaining, err)
+	}
+
+	// Returning to tForward must NOT credit the 2.4s interval again (3 -> 2, not 6).
+	currentMs = tForward.UnixMilli()
+	res, err = l.Check(ctx, key, limit, window)
+	if err != nil || !res.Allowed || res.Remaining != 2 {
+		t.Fatalf("expected remaining=2 (no double credit), got allowed=%v remaining=%d err=%v",
+			res.Allowed, res.Remaining, err)
+	}
+}
