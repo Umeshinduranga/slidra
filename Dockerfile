@@ -14,6 +14,9 @@ FROM alpine:3
 
 WORKDIR /app
 COPY --from=builder /slidra /usr/local/bin/slidra
+COPY rules.example.yaml /app/rules.example.yaml
+
+ENV RULES_PATH=/app/rules.example.yaml
 
 EXPOSE 8080
 
