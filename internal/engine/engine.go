@@ -141,11 +141,13 @@ func (e *Engine) Check(ctx context.Context, req Request) (Decision, error) {
 		return Decision{}, fmt.Errorf("unregistered algorithm %q for rule %q", rule.Algorithm, rule.Name)
 	}
 
-	// Scope the key by rule name so two rules using the same algorithm
+	// Scope the Redis key by rule name so two rules using the same algorithm
 	// (for example auth-login and checkout, both sliding_log) never share a counter.
 	scopedKey := fmt.Sprintf("%s:%s", key, rule.Name)
 
-	checkCtx, cancel := context.WithTimeout(ctx, e.redisTimeout)
+	// Route shards using the base user key (not scopedKey) so all rules for one
+	// user land on the same Redis shard.
+	checkCtx, cancel := context.WithTimeout(store.WithShardKey(ctx, key), e.redisTimeout)
 	defer cancel()
 
 	res, err := lim.Check(checkCtx, scopedKey, limit, window)

@@ -3,16 +3,19 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/umeshinduranga/slidra/internal/config"
 	"github.com/umeshinduranga/slidra/internal/limiter"
+	"github.com/umeshinduranga/slidra/internal/store"
 )
 
 type stubLimiter struct {
 	fn         func(ctx context.Context, key string, limit int64, window time.Duration) (limiter.Result, error)
 	calls      int
+	lastCtx    context.Context
 	lastKey    string
 	lastLimit  int64
 	lastWindow time.Duration
@@ -20,11 +23,24 @@ type stubLimiter struct {
 
 func (s *stubLimiter) Check(ctx context.Context, key string, limit int64, window time.Duration) (limiter.Result, error) {
 	s.calls++
+	s.lastCtx = ctx
 	s.lastKey = key
 	s.lastLimit = limit
 	s.lastWindow = window
 	return s.fn(ctx, key, limit, window)
 }
+
+type stubStore struct{}
+
+func (stubStore) EvalScript(context.Context, string, string, []string, ...any) (any, error) {
+	return nil, nil
+}
+func (stubStore) IncrWithTTL(context.Context, string, time.Duration) (int64, error) {
+	return 1, nil
+}
+func (stubStore) Time(context.Context) (time.Time, error) { return time.Now(), nil }
+func (stubStore) Ping(context.Context) error              { return nil }
+func (stubStore) Close() error                            { return nil }
 
 func testConfig(t *testing.T) *config.Config {
 	t.Helper()
@@ -131,6 +147,65 @@ func TestEngineSelectsAlgorithmAndIsolatesRuleKeys(t *testing.T) {
 	if bucket.lastLimit != 50 || bucket.lastWindow != 30*time.Second {
 		t.Fatalf("expected override limit=50 window=30s, got limit=%d window=%s",
 			bucket.lastLimit, bucket.lastWindow)
+	}
+}
+
+func TestEnginePinsShardKeyToBaseUserKey(t *testing.T) {
+	cfg := testConfig(t)
+	stub := &stubLimiter{fn: func(_ context.Context, _ string, limit int64, _ time.Duration) (limiter.Result, error) {
+		return okResult(limit), nil
+	}}
+
+	eng, err := New(cfg, map[string]limiter.Limiter{
+		config.AlgoSlidingCounter: stub,
+		config.AlgoSlidingLog:     stub,
+		config.AlgoTokenBucket:    stub,
+	})
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	ss, err := store.NewShardedStore(map[string]store.Store{
+		"redis-1:6379": stubStore{},
+		"redis-2:6379": stubStore{},
+		"redis-3:6379": stubStore{},
+	}, store.DefaultReplicas)
+	if err != nil {
+		t.Fatalf("NewShardedStore failed: %v", err)
+	}
+
+	sawScopedDifference := false
+	for i := 0; i < 30; i++ {
+		userKey := fmt.Sprintf("user:%d", i)
+		wantShard := ss.ShardAddr(store.WithShardKey(context.Background(), userKey), "sentinel")
+
+		if _, err := eng.Check(context.Background(), Request{Key: userKey, Rule: "auth-login"}); err != nil {
+			t.Fatalf("auth-login check failed for %s: %v", userKey, err)
+		}
+		gotLoginShard := ss.ShardAddr(stub.lastCtx, "sentinel")
+		if gotLoginShard != wantShard {
+			t.Fatalf("auth-login for %s routed to %s, want %s", userKey, gotLoginShard, wantShard)
+		}
+		if stub.lastKey != userKey+":auth-login" {
+			t.Fatalf("expected scoped key %s:auth-login, got %q", userKey, stub.lastKey)
+		}
+
+		if _, err := eng.Check(context.Background(), Request{Key: userKey, Rule: "checkout"}); err != nil {
+			t.Fatalf("checkout check failed for %s: %v", userKey, err)
+		}
+		gotCheckoutShard := ss.ShardAddr(stub.lastCtx, "sentinel")
+		if gotCheckoutShard != wantShard {
+			t.Fatalf("checkout for %s routed to %s, want %s", userKey, gotCheckoutShard, wantShard)
+		}
+
+		scopedShard := ss.ShardAddr(store.WithShardKey(context.Background(), userKey+":auth-login"), "sentinel")
+		if scopedShard != wantShard {
+			sawScopedDifference = true
+		}
+	}
+
+	if !sawScopedDifference {
+		t.Fatal("expected base user key and scoped key to map to different shards for at least one user")
 	}
 }
 
