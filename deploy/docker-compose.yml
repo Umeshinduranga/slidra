@@ -1,7 +1,7 @@
 services:
-  redis:
+  redis-1:
     image: redis:7-alpine
-    container_name: slidra-redis
+    container_name: slidra-redis-1
     ports:
       - "6379:6379"
     healthcheck:
@@ -10,20 +10,135 @@ services:
       timeout: 3s
       retries: 5
 
-  limiter:
+  redis-2:
+    image: redis:7-alpine
+    container_name: slidra-redis-2
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis-3:
+    image: redis:7-alpine
+    container_name: slidra-redis-3
+    ports:
+      - "6381:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  limiter-1:
+    image: slidra-limiter:local
     build:
       context: ..
       dockerfile: Dockerfile
-    container_name: slidra-limiter
-    ports:
-      - "8080:8080"
+    container_name: slidra-limiter-1
+    expose:
+      - "8080"
     environment:
-      REDIS_ADDR: redis:6379
+      INSTANCE_ID: limiter-1
+      REDIS_ADDRS: "redis-1:6379,redis-2:6379,redis-3:6379"
+      REDIS_HASH_REPLICAS: "150"
+      REDIS_POOL_SIZE: "128"
+      REDIS_MIN_IDLE_CONNS: "64"
       LISTEN_ADDR: ":8080"
       RULES_PATH: /app/rules.example.yaml
       LOG_LEVEL: info
     volumes:
       - ../rules.example.yaml:/app/rules.example.yaml:ro
     depends_on:
-      redis:
+      redis-1:
+        condition: service_healthy
+      redis-2:
+        condition: service_healthy
+      redis-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  limiter-2:
+    image: slidra-limiter:local
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: slidra-limiter-2
+    expose:
+      - "8080"
+    environment:
+      INSTANCE_ID: limiter-2
+      REDIS_ADDRS: "redis-1:6379,redis-2:6379,redis-3:6379"
+      REDIS_HASH_REPLICAS: "150"
+      REDIS_POOL_SIZE: "128"
+      REDIS_MIN_IDLE_CONNS: "64"
+      LISTEN_ADDR: ":8080"
+      RULES_PATH: /app/rules.example.yaml
+      LOG_LEVEL: info
+    volumes:
+      - ../rules.example.yaml:/app/rules.example.yaml:ro
+    depends_on:
+      redis-1:
+        condition: service_healthy
+      redis-2:
+        condition: service_healthy
+      redis-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  limiter-3:
+    image: slidra-limiter:local
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: slidra-limiter-3
+    expose:
+      - "8080"
+    environment:
+      INSTANCE_ID: limiter-3
+      REDIS_ADDRS: "redis-1:6379,redis-2:6379,redis-3:6379"
+      REDIS_HASH_REPLICAS: "150"
+      REDIS_POOL_SIZE: "128"
+      REDIS_MIN_IDLE_CONNS: "64"
+      LISTEN_ADDR: ":8080"
+      RULES_PATH: /app/rules.example.yaml
+      LOG_LEVEL: info
+    volumes:
+      - ../rules.example.yaml:/app/rules.example.yaml:ro
+    depends_on:
+      redis-1:
+        condition: service_healthy
+      redis-2:
+        condition: service_healthy
+      redis-3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  nginx:
+    image: nginx:alpine
+    container_name: slidra-lb
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      limiter-1:
+        condition: service_healthy
+      limiter-2:
+        condition: service_healthy
+      limiter-3:
         condition: service_healthy
